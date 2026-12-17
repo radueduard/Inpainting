@@ -19,6 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 download = ["drms>=0.7"]
 notebooks = ["jupyterlab>=4", "ipykernel", "nbformat", "nbconvert"]
+pnp = ["bm4d>=4.2"]             # plug-and-play prior; free for non-commercial research use only
 dev = ["pytest>=8"]
 
 [tool.setuptools.packages.find]

@@ -20,8 +20,9 @@ candidates are averaged with weights inversely proportional to their template
 cost (bidirectional mode). Otherwise the single best candidate is used.
 
 Integer-pixel motion only, no intensity compensation: this is the classic
-method; derotation priors and photometric correction are left for the
-proposed improvements.
+method. With `derotate=True` every reference is first warped onto the current
+frame by the solar rotation model, and the search (then a few pixels only)
+corrects what is left: proper motion and errors of the rotation law.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from numba import njit
 from scipy import ndimage
 
 from .base import InfillInput
+from .temporal import aligned_references
 
 
 @njit(cache=True)
@@ -82,15 +84,19 @@ class DMVE:
 
     block: block size; template: ring width; search: search radius in pixels
     per frame of time distance (36 min at 1"/px: solar rotation moves features
-    by up to ~6 px, so 8 is a safe default).
+    by up to ~6 px, so 8 is a safe default). derotate: search around the
+    derotated position, within +-`derotated_search` pixels whatever the time distance.
     """
     name = "dmve"
 
     def __init__(self, block=8, template=4, search=8, delta=0.5, bidirectional=True,
-                 min_block_valid=0.9):
+                 min_block_valid=0.9, derotate=False, derotated_search=2):
         self.block, self.template, self.search = block, template, search
         self.delta, self.bidirectional = delta, bidirectional
         self.min_block_valid = min_block_valid
+        self.derotate, self.derotated_search = derotate, derotated_search
+        if derotate:
+            self.name = "dmve_derot"
 
     def __call__(self, x: InfillInput) -> np.ndarray:
         img = x.damaged.astype(np.float64)
@@ -102,6 +108,11 @@ class DMVE:
             return img
         refs = [(np.ascontiguousarray(r, np.float64), np.ascontiguousarray(valid & ~m), d, s)
                 for r, m, d, s in refs]
+        radius = [self.search * d for _, _, d, _ in refs]
+        if self.derotate:
+            refs = [(a.img, a.ok, abs(a.offset), "past" if a.offset < 0 else "future")
+                    for a in aligned_references(x, detrend=False).refs]
+            radius = [self.derotated_search] * len(refs)
 
         cur = img.copy()
         cw = np.where(~x.mask & valid, 1.0, 0.0)
@@ -114,8 +125,8 @@ class DMVE:
 
         for _, by, bx in blocks:
             best = {"past": (np.inf, None), "future": (np.inf, None)}
-            for r, rv, d, side in refs:
-                cost, dy, dx = _search(cur, cw, todo, r, rv, by, bx, B, T, self.search * d,
+            for (r, rv, d, side), R in zip(refs, radius):
+                cost, dy, dx = _search(cur, cw, todo, r, rv, by, bx, B, T, R,
                                        self.min_block_valid)
                 if cost < best[side][0]:
                     best[side] = (cost, (r, rv, dy, dx))

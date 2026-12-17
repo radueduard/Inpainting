@@ -49,3 +49,25 @@ def test_gilbert_elliott_mean_loss():
     assert abs(pat.mean() - 0.05) < 0.005
     runs = np.diff(np.flatnonzero(np.diff(np.r_[0, pat.astype(int), 0])))[::2]
     assert abs(runs.mean() - 8) < 0.8
+
+
+def test_multiplexed_products_match_the_plain_simulator():
+    """One product: same stream, hence the same losses, as simulate_sequence."""
+    from hmi_infill.pipeline import simulate_products
+    frames = _frames(3)
+    kw = dict(codec=CodecParams(segment_blocks=16), channel=Bernoulli(0.1), seed=1, max_packet_len=256)
+    a = simulate_sequence([f[0] for f in frames], valid=[f[1] for f in frames], **kw)
+    b = list(simulate_products(lambda p, i: (frames[i][0], frames[i][1], {"product": p}), 3, ["blos"], **kw))
+    assert [(p, i) for p, i, _ in b] == [("blos", 0), ("blos", 1), ("blos", 2)]
+    for t, (_, _, u) in zip(a, b):
+        assert np.array_equal(t.damaged, u.damaged) and np.array_equal(t.coeff_lo, u.coeff_lo)
+        assert t.meta["lost_packets"] == u.meta["lost_packets"] and u.meta["product"] == "blos"
+
+
+def test_multiplexed_products_are_kept_apart():
+    from hmi_infill.pipeline import simulate_products
+    frames = _frames(2)
+    out = {(p, i): t for p, i, t in simulate_products(
+        lambda p, i: (frames[i][0] * (1 if p == "blos" else 2), frames[i][1], None), 2, ["blos", "bmag"],
+        codec=CodecParams(segment_blocks=32))}
+    assert np.array_equal(out["bmag", 1].damaged, 2 * out["blos", 1].damaged)

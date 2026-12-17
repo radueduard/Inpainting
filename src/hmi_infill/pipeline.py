@@ -143,3 +143,34 @@ def simulate(image: np.ndarray, **kwargs) -> Trial:
     """Single-frame convenience wrapper around :func:`simulate_sequence`."""
     valid = kwargs.pop("valid", None)
     return simulate_sequence([image], valid=None if valid is None else [valid], **kwargs)[0]
+
+
+def simulate_products(load, n_frames: int, products: list[str], codec: ccsds122.CodecParams = ccsds122.CodecParams(),
+                      channel=NoLoss(), seed: int = 0, max_packet_len: int = 1024, apid: int = 0x100):
+    """Like :func:`simulate_sequence`, with all products multiplexed into one packet stream.
+
+    The products of one time step are sent back-to-back, time step after time
+    step, so a burst can run from one product into the next. `load(product, i)`
+    returns (integer image, valid mask or None, extra meta). Yields
+    (product, frame, Trial) one at a time: a whole data set does not fit in memory.
+    """
+    counter = ccsds133.SequenceCounter()
+    order = [(p, i) for i in range(n_frames) for p in products]
+    streams = []
+    for j, (p, i) in enumerate(order):
+        enc = ccsds122.encode(load(p, i)[0], codec)
+        streams.append(ccsds133.packetize(enc.segments, image_id=j, apid=apid, max_packet_len=max_packet_len,
+                                          counter=counter))
+    lost = channel.loss_pattern(sum(map(len, streams)), np.random.default_rng(seed))
+    start = 0
+    for j, ((p, i), packets) in enumerate(zip(order, streams)):
+        image, valid, extra = load(p, i)
+        enc = ccsds122.encode(image, codec)
+        lost_j = np.flatnonzero(lost[start:start + len(packets)])
+        received = [pk for pk, l in zip(packets, lost[start:start + len(packets)]) if not l]
+        start += len(packets)
+        segs, status = ccsds133.depacketize(received, image_id=j, n_segments=enc.geometry.n_segments)
+        meta = {"frame": i, "seed": seed, "max_packet_len": max_packet_len, "multiplexed": list(products),
+                "codec": {"segment_blocks": codec.segment_blocks, "byte_limit": codec.byte_limit}, **(extra or {})}
+        yield p, i, _make_trial(image, valid, enc, ccsds122.decode(enc.segments, enc.geometry), segs, status,
+                                lost_j, len(packets), channel, meta)
